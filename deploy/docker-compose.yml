@@ -1,0 +1,77 @@
+name: jp2h
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jp2h
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: jp2h
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jp2h -d jp2h"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://jp2h:${POSTGRES_PASSWORD}@db:5432/jp2h
+      PORT: 8080
+      STORAGE_ROOT: /data/storage
+      JP2H_SECRET: ${JP2H_SECRET:?set JP2H_SECRET in deploy/.env}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in deploy/.env}
+      WORKER_TOKEN: ${WORKER_TOKEN:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-536870912}
+      JOB_MAX_ATTEMPTS: ${JOB_MAX_ATTEMPTS:-5}
+    command: sh -c "node src/migrate.js && node src/index.js"
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - storage:/data/storage
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:8080
+      WORKER_TOKEN: ${WORKER_TOKEN:?set WORKER_TOKEN in deploy/.env}
+      WORKER_ID: ${WORKER_ID:-docker-local}
+      WORKER_NAME: ${WORKER_NAME:-Docker CPU worker}
+      WORKER_PROVIDER: ${WORKER_PROVIDER:-local}
+      WORKER_PRIORITY: ${WORKER_PRIORITY:-100}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      TRANSLATION_BACKEND: ${TRANSLATION_BACKEND:-nllb}
+      MAX_CONCURRENT_JOBS: 1
+    volumes:
+      - models:/data/models
+      - work:/data/work
+
+volumes:
+  db:
+  storage:
+  models:
+  work:

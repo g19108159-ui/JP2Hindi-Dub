@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+# Backend + built SPA in one image.
+FROM node:20-bookworm-slim AS frontend
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM node:20-bookworm-slim AS backend
+ENV NODE_ENV=production
+WORKDIR /app/backend
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY backend/src ./src
+COPY backend/package.json ./
+COPY --from=frontend /app/frontend/dist /app/frontend/dist
+
+# source files may arrive with restrictive modes; make them readable for the runtime user
+RUN chmod -R a+rX /app/backend /app/frontend/dist \
+ && useradd --system --uid 10001 jp2h \
+ && mkdir -p /data/storage && chown -R jp2h:jp2h /data
+USER jp2h
+ENV STORAGE_ROOT=/data/storage
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+  CMD node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "src/index.js"]

@@ -1,0 +1,24 @@
+[Unit]
+Description=JP2Hindi Dub backend (API + SPA)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jp2h
+Group=jp2h
+WorkingDirectory=/opt/jp2h/backend
+EnvironmentFile=/etc/jp2h/backend.env
+ExecStartPre=/usr/bin/node src/migrate.js
+ExecStart=/usr/bin/node src/index.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/jp2h/storage
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

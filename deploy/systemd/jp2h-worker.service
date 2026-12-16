@@ -1,0 +1,20 @@
+[Unit]
+Description=JP2Hindi Dub GPU worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jp2h
+Group=jp2h
+WorkingDirectory=/opt/jp2h/ai-engine
+EnvironmentFile=/etc/jp2h/worker.env
+ExecStart=/opt/jp2h/.venv/bin/python -m jp2h.cli serve
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
