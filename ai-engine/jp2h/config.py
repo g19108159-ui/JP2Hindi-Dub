@@ -57,6 +57,11 @@ class Settings:
     # ASR
     whisper_model: str = field(default_factory=lambda: _env("WHISPER_MODEL", "large-v3"))
     whisper_beam_size: int = field(default_factory=lambda: _env_int("WHISPER_BEAM", 5))
+    # Whisper only punctuates when the prompt shows punctuation, and punctuation
+    # measurably improves the Hindi translation of Japanese dialogue.
+    whisper_initial_prompt: str = field(
+        default_factory=lambda: _env("WHISPER_PROMPT", "以下は日本語の会話です。句読点も含めて書き起こします。")
+    )
     vad_min_silence_ms: int = field(default_factory=lambda: _env_int("VAD_MIN_SILENCE_MS", 400))
     max_segment_chars: int = field(default_factory=lambda: _env_int("MAX_SEGMENT_CHARS", 120))
 

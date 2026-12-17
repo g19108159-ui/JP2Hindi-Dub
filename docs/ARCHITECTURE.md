@@ -76,23 +76,30 @@ resumes instead of redoing 20 minutes of work.
 | Stage | Module | What it does |
 | --- | --- | --- |
 | `ingest` | `audio.py` | ffprobe metadata, 16 kHz mono extraction, VAD-friendly decode |
-| `transcribe` | `asr.py` | faster-whisper, Japanese, word timestamps, VAD |
+| `transcribe` | `asr.py` | faster-whisper, Japanese, word timestamps, VAD, punctuation prompt (Whisper only punctuates when the prompt shows punctuation, and punctuation measurably improves the Hindi) |
 | `diarize` | `diarize.py` | ECAPA embeddings per line + agglomerative clustering with silhouette-chosen speaker count, then faint-speaker merge |
-| `translate` | `translation.py`, `translate.py` | NLLB-200 distilled 600M (batched, beam search) or a local/HTTP LLM |
+| `translate` | `grouping.py`, `translation.py`, `nllb.py` | merge Whisper fragments into sentence units (same speaker, <0.7 s pause, <=60 chars), translate whole sentences with NLLB-200 distilled 600M (batched, beam search) or a local/HTTP LLM |
 | `cast` | `voicecast.py` | gender from median F0, one distinct Piper/XTTS voice per character, consistent across the film |
-| `synthesize` | `tts.py`, `emotion.py` | per-line prosody (energy + pitch → emotion), Piper or XTTS, disk cache keyed by text+voice+prosody |
+| `synthesize` | `tts.py`, `emotion.py` | one clip per sentence unit, so the voice performs a whole utterance; per-unit prosody (energy + pitch → emotion), Piper or XTTS, disk cache keyed by text+voice+prosody |
 | `sync` | `timeline.py` | place each line on the original timeline, time-stretch within `MAX_SPEEDUP`/`MAX_SLOWDOWN`, duck overlapping lines, add BGM |
 | `render` | `render.py` | FFmpeg: original audio muted, Hindi track muxed, H.264 + AAC, SRT generated. Only H.264 is stream-copied; every other codec is transcoded so the download plays everywhere |
 | `package` | `pipeline.py` | result manifest: speakers, segments, metrics |
 
 ### Why the Hindi sounds natural
 
-1. NLLB produces a literal translation.
-2. `naturalize.py` converts written Hindi into spoken Hindi: Devanagari-safe word
-   boundaries, verb-form colloquialisation (`है` → `हैं`/`है` per number), casual pronoun
-   switching (`आप` → `तुम` when the Japanese source is informal).
-3. An optional LLM rewrite pass (local Qwen, no API key) smooths the line for speech.
-4. Prosody tags from `emotion.py` drive pitch and rate, so angry lines are faster and
+1. Whisper is prompted to punctuate Japanese, because NLLB translates punctuated
+   sentences noticeably better than one long run-on fragment.
+2. `grouping.py` rebuilds sentences from Whisper's pause-based fragments. Translating
+   fragments is where literal, subject-less Hindi comes from; whole sentences keep the
+   context NLLB needs. Each unit is also synthesised as one utterance, so the voice does
+   not restart mid-sentence.
+3. NLLB translates the sentence, then `naturalize.py` turns written Hindi into spoken
+   Hindi: Devanagari-safe word boundaries, known NLLB calques rewritten
+   (`बुलबुले के समय` → `बबल के ज़माने`), verb-form colloquialisation, casual pronouns
+   (`आप` → `तुम` when the Japanese source is informal).
+4. An optional LLM pass (`JP2H_LLM_URL` or `JP2H_LLM_MODEL`) rewrites the line for speech;
+   every line is validated and falls back to the NLLB text when it comes back broken.
+5. Prosody tags from `emotion.py` drive pitch and rate, so angry lines are faster and
    higher, sad lines slower and lower.
 
 ### Emotion and voice consistency

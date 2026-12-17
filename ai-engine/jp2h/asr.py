@@ -92,29 +92,61 @@ class WhisperAsr:
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": self.settings.vad_min_silence_ms},
             condition_on_previous_text=False,
+            initial_prompt=self.settings.whisper_initial_prompt or None,
             word_timestamps=True,
             temperature=[0.0, 0.2, 0.4],
         )
         total = duration or getattr(info, "duration", 0) or 1.0
         segments: list[AsrSegment] = []
         for seg in segments_iter:
-            text = _clean_ja(seg.text)
-            if not text:
-                continue
-            segments.append(
-                AsrSegment(
-                    index=len(segments),
-                    start=float(seg.start),
-                    end=float(seg.end),
-                    text=text,
-                    avg_logprob=float(getattr(seg, "avg_logprob", 0.0) or 0.0),
-                    no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
+            for start, end, text in _split_by_words(seg, self.settings.max_segment_chars):
+                segments.append(
+                    AsrSegment(
+                        index=len(segments),
+                        start=start,
+                        end=end,
+                        text=text,
+                        avg_logprob=float(getattr(seg, "avg_logprob", 0.0) or 0.0),
+                        no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
+                    )
                 )
-            )
             if progress:
                 progress(min(1.0, float(seg.end) / total), f"transcribed {seg.end:.1f}s / {total:.1f}s")
         segments = _postprocess(segments, self.settings.max_segment_chars)
         return segments
+
+
+def _split_by_words(seg, max_chars: int, max_gap: float = 0.5) -> list[tuple[float, float, str]]:
+    """Cut a Whisper segment at word-level pauses.
+
+    The punctuation prompt makes Whisper decode several sentences as one
+    segment. Diarisation and voice casting need short pieces, so split on real
+    word timestamps instead of estimating from character counts.
+    """
+    text = _clean_ja(seg.text)
+    words = list(getattr(seg, "words", None) or [])
+    if not text or len(words) < 2:
+        return [(round(float(seg.start), 3), round(float(seg.end), 3), text)]
+
+    groups: list[list] = []
+    current: list = []
+    for word in words:
+        if current:
+            gap = float(word.start) - float(current[-1].end)
+            chars = sum(len(_clean_ja(w.word)) for w in current) + len(_clean_ja(word.word))
+            if gap >= max_gap or chars > max_chars:
+                groups.append(current)
+                current = []
+        current.append(word)
+    if current:
+        groups.append(current)
+
+    pieces: list[tuple[float, float, str]] = []
+    for group in groups:
+        piece_text = _clean_ja("".join(w.word for w in group))
+        if piece_text:
+            pieces.append((round(float(group[0].start), 3), round(float(group[-1].end), 3), piece_text))
+    return pieces or [(round(float(seg.start), 3), round(float(seg.end), 3), text)]
 
 
 def _postprocess(segments: list[AsrSegment], max_chars: int) -> list[AsrSegment]:

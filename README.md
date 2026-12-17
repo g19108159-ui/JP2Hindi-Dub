@@ -26,7 +26,7 @@ Verified in this repository by `tests/e2e_dub.sh` (real models, real FFmpeg, no 
 | Upload + queue | job created, claimed by the highest-priority online worker |
 | Japanese ASR | faster-whisper transcribes the source audio |
 | Character detection | 2 speakers found on the test interview (223 Hz / 118 Hz) |
-| Hindi translation | NLLB-200 distilled 600M, colloquial Hinglish-aware post-processing |
+| Hindi translation | sentences rebuilt from ASR fragments, NLLB-200 distilled 600M, colloquial post-editing (see `docs/LIMITATIONS.md` for the measured ceiling) |
 | Voice casting | S01 → `hi-female-priyamvada`, S02 → `hi-male-pratham` (distinct voices) |
 | Emotion | per-line prosody tags (`angry`, `sad`, `happy`, `neutral`) drive pitch/rate |
 | Timing sync | dub fits the original timeline, ±1.5 s on the full file |

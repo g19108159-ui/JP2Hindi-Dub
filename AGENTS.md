@@ -51,3 +51,27 @@ sudo docker compose -f deploy/docker-compose.yml up -d --build
   before running `tests/e2e_dub.sh`.
 - GPU providers (Colab/Kaggle) are authenticated by token only. Creating runtimes or
   bypassing free-tier limits is not automated — see `docs/LIMITATIONS.md`.
+- Hindi quality depends on three things that are easy to break: Whisper's punctuation
+  prompt (`WHISPER_PROMPT`), sentence grouping in `grouping.py` (same speaker, <0.7 s
+  pause, <=60 chars), and `naturalize.de_calque()`. Removing the prompt or translating
+  raw fragments brings back literal, subject-less Hindi.
+- The punctuation prompt makes Whisper emit multi-sentence segments, which breaks
+  diarisation (it found a phantom third speaker). `asr._split_by_words()` cuts those
+  segments again at word-timestamp pauses; keep that split if you touch ASR settings.
+- One TTS clip per sentence unit: `pipeline.run()` builds units from `groups` and the
+  timeline places units, not Whisper fragments. Checkpoints store `translate.groups`, so
+  old checkpoints without it must be discarded.
+
+## Restoring a reset sandbox
+
+The dev container sometimes comes back without system packages (no PostgreSQL, no
+FFmpeg) while the workspace files survive. Symptoms: `/api/health` unreachable, worker
+jobs failing with "ffprobe is not installed or not on PATH".
+
+```bash
+sudo apt-get update -qq && sudo apt-get install -y postgresql postgresql-contrib ffmpeg
+sudo pg_ctlcluster 17 main start
+sudo -u postgres psql -c "CREATE ROLE jp2h LOGIN PASSWORD 'jp2h_dev_pw';"
+sudo -u postgres createdb -O jp2h jp2h
+cd backend && npm run migrate && (nohup npm start > /tmp/backend.log 2>&1 &)
+```

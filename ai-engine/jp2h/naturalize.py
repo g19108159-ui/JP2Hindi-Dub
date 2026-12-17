@@ -58,6 +58,16 @@ _CASUAL = [
 
 _DROP_TOKENS = ("<unk>", "<pad>", "</s>", "<s>", "\u200b")
 
+# Calques NLLB produces word-for-word from Japanese. Ordered, applied after
+# normalisation; each entry must keep the meaning intact.
+_LITERALISMS = [
+    (re.compile(r"बुलबुल[ोंेा]*\s+के\s+(समय|ज़माने|दौर)"), "बबल के ज़माने"),
+    (re.compile(r"बुलबुल[ोंेा]*"), "बबल"),
+    (re.compile(r"की\s+तुलना\s+में\s+अधिक"), "से ज़्यादा"),
+    (re.compile(r"के\s+बारे\s+में\s+बात\s+कर\s+रहे\s+हैं"), "की बात कर रहे हैं"),
+    (re.compile(r"\bक्या\s+यह\s+भी\s+महत्वपूर्ण\s+है\s*\?"), "यह भी ज़रूरी है ना?"),
+]
+
 # Latin acronyms that survive translation; Hindi TTS reads raw Latin letter by
 # letter, so spell them out in Devanagari instead.
 _BORROWINGS = {
@@ -141,8 +151,15 @@ def is_hindi(text: str) -> bool:
     return devanagari / len(letters) >= 0.6
 
 
+def de_calque(text: str) -> str:
+    for pattern, replacement in _LITERALISMS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def polish(text: str, options: TranslateOptions) -> str:
     text = normalize(text)
+    text = de_calque(text)
     if options.colloquial:
         text = colloquialise(text, options.casual_pronouns)
     return text

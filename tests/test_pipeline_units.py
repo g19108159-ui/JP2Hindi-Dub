@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from jp2h import emotion, naturalize, timeline
+from jp2h import asr, emotion, grouping, naturalize, timeline
 from jp2h.audio import probe, read_wav, write_wav
 from jp2h.render import COPY_SAFE_VIDEO, build_dialogue_track, render
 
@@ -241,3 +241,50 @@ def test_probe_reports_streams(tone_video):
     assert info.has_video and info.has_audio
     assert info.width == 320 and info.height == 240
     assert info.duration == pytest.approx(3.0, abs=0.2)
+
+
+def test_grouping_merges_fragments_into_one_sentence():
+    texts = ["過去最高駅ですよ", "あのバブルの時よりも", "今もう買ってんですよ"]
+    groups = grouping.group_indices(texts, starts=[0.0, 1.0, 2.0], ends=[1.0, 2.0, 3.0])
+    assert groups == [[0, 1, 2]]
+
+
+def test_grouping_breaks_on_pause_sentence_end_and_speaker():
+    texts = ["これは文です。", "次の文", "別の話", "最後"]
+    groups = grouping.group_indices(
+        texts,
+        starts=[0.0, 1.0, 5.0, 6.0],
+        ends=[1.0, 2.0, 6.0, 7.0],
+        speakers=["S01", "S01", "S02", "S02"],
+    )
+    assert groups == [[0], [1], [2, 3]]
+
+
+def test_grouping_respects_char_budget():
+    texts = ["あ" * 40, "い" * 40]
+    groups = grouping.group_indices(texts, starts=[0.0, 1.0], ends=[1.0, 2.0], max_chars=60)
+    assert groups == [[0], [1]]
+
+
+def test_calques_are_rewritten_to_spoken_hindi():
+    opts = naturalize.TranslateOptions()
+    assert naturalize.polish("अब बुलबुले की तुलना में अधिक खरीदता हूं।", opts) == "अब बबल से ज़्यादा खरीदता हूं।"
+    assert naturalize.polish("क्या यह भी महत्वपूर्ण है?", opts) == "यह भी ज़रूरी है ना?"
+
+
+def test_asr_splits_long_whisper_segment_at_word_pauses():
+    class Word:
+        def __init__(self, word, start, end):
+            self.word, self.start, self.end = word, start, end
+
+    class Segment:
+        text = "過去最高駅ですよ。 バブルの時よりも買ってんですよ。"
+        start, end = 0.0, 6.0
+        words = [
+            Word("過去", 0.0, 0.4), Word("最高", 0.4, 0.8), Word("駅ですよ。", 0.8, 1.6),
+            Word("バブルの", 2.6, 3.0), Word("時よりも", 3.0, 3.6), Word("買ってんですよ。", 3.6, 4.4),
+        ]
+
+    pieces = asr._split_by_words(Segment(), max_chars=40)
+    assert [piece[2] for piece in pieces] == ["過去最高駅ですよ。", "バブルの時よりも買ってんですよ。"]
+    assert pieces[0][:2] == (0.0, 1.6) and pieces[1][:2] == (2.6, 4.4)

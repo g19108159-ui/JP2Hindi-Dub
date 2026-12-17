@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import emotion, hardware, naturalize, timeline
+from . import emotion, grouping, hardware, naturalize, timeline
 from .asr import AsrSegment, WhisperAsr, as_dict as asr_to_dict, from_dict as asr_from_dict
 from .audio import MediaInfo, extract_audio, probe, read_wav, rms_db
 from .config import Settings
@@ -238,14 +238,23 @@ class DubbingPipeline:
         check_cancel()
 
         # -- translate ------------------------------------------------------
-        if "translate" in done:
+        speaker_by_index = {row["index"]: row["speaker"] for row in speaker_rows}
+        ja_texts = [s.text for s in asr_segments]
+        groups = grouping.group_indices(
+            ja_texts,
+            starts=[s.start for s in asr_segments],
+            ends=[s.end for s in asr_segments],
+            speakers=[speaker_by_index.get(s.index, "S01") for s in asr_segments],
+        )
+        if "translate" in done and len(done["translate"]["lines"]) == len(groups):
             hindi = list(done["translate"]["lines"])
             translate_info = done["translate"].get("info", {})
             report("translate", 1.0, f"reused translation ({len(hindi)} lines)")
         else:
             report("translate", 0.0, "translating Japanese -> Hindi")
-            raw, translate_info = self.translator.translate(
-                [s.text for s in asr_segments],
+            units = ["".join(ja_texts[i] for i in group) for group in groups]
+            hindi, translate_info = self.translator.translate(
+                units,
                 progress=lambda f, m: (check_cancel(), report("translate", f, m)),
             )
             opts = naturalize.TranslateOptions(
@@ -254,11 +263,11 @@ class DubbingPipeline:
                 llm_url=self.settings.llm_rewrite_url if options.llm_rewrite else "",
                 llm_model=self.settings.llm_rewrite_model,
             )
-            hindi = [naturalize.polish(line, opts) for line in raw]
+            hindi = [naturalize.polish(line, opts) for line in hindi]
             if opts.llm_url:
-                context = " | ".join(s.text for s in asr_segments[:6])
+                context = " | ".join(units[:6])
                 hindi = naturalize.llm_rewrite(hindi, opts, context=context)
-            done["translate"] = {"lines": hindi, "raw": raw, "info": translate_info}
+            done["translate"] = {"lines": hindi, "info": translate_info}
             save_stage("translate")
             report("translate", 1.0, f"{len(hindi)} Hindi lines ready")
         check_cancel()
@@ -290,7 +299,6 @@ class DubbingPipeline:
         check_cancel()
 
         # -- synthesize -----------------------------------------------------
-        speaker_by_index = {row["index"]: row["speaker"] for row in speaker_rows}
         synth_dir = artifacts / "segments"
         synth_dir.mkdir(exist_ok=True)
         dub_segments: list[timeline.DubSegment] = []
@@ -301,16 +309,34 @@ class DubbingPipeline:
             source_audio = source_audio.mean(axis=1)
 
         baseline_db = _speech_baseline(source_audio, source_sr, asr_segments)
-        for idx, (seg, text_hi) in enumerate(zip(asr_segments, hindi)):
+        # One Hindi sentence per unit: TTS prosody and the timeline both work on
+        # whole utterances instead of Whisper's pause-split fragments.
+        units = []
+        for unit_index, group in enumerate(groups):
+            members = [asr_segments[i] for i in group if i < len(asr_segments)]
+            if not members or unit_index >= len(hindi):
+                continue
+            units.append(
+                {
+                    "index": unit_index,
+                    "start": members[0].start,
+                    "end": members[-1].end,
+                    "text_ja": "".join(m.text for m in members),
+                    "text_hi": hindi[unit_index],
+                    "speaker": speaker_by_index.get(members[0].index, "S01"),
+                }
+            )
+        for idx, unit in enumerate(units):
             check_cancel()
-            speaker = speaker_by_index.get(seg.index, "S01")
+            text_hi = unit["text_hi"]
+            speaker = unit["speaker"]
             entry = cast.get(speaker) or next(iter(cast.values()))
-            clip_path = synth_dir / f"{seg.index:04d}.wav"
-            start_sample = max(0, int(seg.start * source_sr))
-            end_sample = min(source_audio.size, int(seg.end * source_sr))
+            clip_path = synth_dir / f"{unit['index']:04d}.wav"
+            start_sample = max(0, int(unit["start"] * source_sr))
+            end_sample = min(source_audio.size, int(unit["end"] * source_sr))
             slice_audio = source_audio[start_sample:end_sample]
-            prosody = emotion.estimate(slice_audio, source_sr, seg.text, text_hi, baseline_db=baseline_db)
-            previous = cache_by_index.get(seg.index)
+            prosody = emotion.estimate(slice_audio, source_sr, unit["text_ja"], text_hi, baseline_db=baseline_db)
+            previous = cache_by_index.get(unit["index"])
             if previous and Path(previous["clip_path"]).exists() and previous.get("text_hi") == text_hi:
                 if Path(previous["clip_path"]).resolve() != clip_path.resolve():
                     shutil.copyfile(previous["clip_path"], clip_path)
@@ -320,11 +346,11 @@ class DubbingPipeline:
                 clip_seconds = round(self.tts.duration(clip_path), 3)
             dub_segments.append(
                 timeline.DubSegment(
-                    index=seg.index,
+                    index=unit["index"],
                     speaker=speaker,
-                    start=round(seg.start, 3),
-                    end=round(seg.end, 3),
-                    text_ja=seg.text,
+                    start=round(unit["start"], 3),
+                    end=round(unit["end"], 3),
+                    text_ja=unit["text_ja"],
                     text_hi=text_hi,
                     voice_id=entry.voice.id,
                     emotion=prosody.emotion,
@@ -335,8 +361,8 @@ class DubbingPipeline:
             )
             report(
                 "synthesize",
-                (idx + 1) / max(1, len(asr_segments)),
-                f"synthesised Hindi line {idx + 1}/{len(asr_segments)} ({prosody.emotion})",
+                (idx + 1) / max(1, len(units)),
+                f"synthesised Hindi line {idx + 1}/{len(units)} ({prosody.emotion})",
             )
         done["synthesize"] = {"segments": [s.as_dict() for s in dub_segments]}
         save_stage("synthesize")

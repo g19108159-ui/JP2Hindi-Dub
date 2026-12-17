@@ -18,8 +18,16 @@ placeholder: each item is a deliberate boundary.
 ## Quality ceilings of the free models
 
 * NLLB-200-distilled-600M is good but not a human translator; long, idiomatic Japanese
-  sentences can lose nuance. Turning on the local LLM rewrite (`TRANSLATION_BACKEND=llm`
-  with Qwen) improves naturalness at the cost of speed and VRAM.
+  sentences can lose nuance. The engine already feeds it whole sentences with punctuation
+  (Whisper punctuation prompt + sentence grouping) and post-edits the most common calques,
+  which is what makes the offline path usable. It still misreads slang and rhetorical
+  questions.
+* Measured on the bundled clip: a 3B local LLM (Qwen2.5-3B-Instruct, CPU) was *worse* than
+  NLLB for Japanese→Hindi and ~20× slower, so it is not enabled by default. For genuinely
+  natural Hindi, point `JP2H_LLM_URL` at a larger model you can run for free (Ollama or
+  llama.cpp with a 7B+ model, or a free-tier API you already have). The engine validates
+  every LLM line and falls back to NLLB when a line comes back broken, so quality improves
+  without risking failed jobs.
 * Piper Hindi voices are clear and consistent but not studio quality. XTTS voice cloning is
   available (`TTS_BACKEND=xtts`, `pip install -e "ai-engine[clone]"`) and gives closer
   matching, at roughly 3–5× the synthesis time on a T4.
