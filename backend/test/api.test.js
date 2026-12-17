@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
 import pg from 'pg';
 
 const TEST_DB_URL =
@@ -53,6 +54,25 @@ async function api(pathname, options = {}) {
     body = text;
   }
   return { status: response.status, body, headers: response.headers };
+}
+
+function rawRequest(pathname, headers) {
+  const url = new URL(`${base}${pathname}`);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          text += chunk;
+        });
+        res.on('end', () => resolve({ status: res.statusCode, text }));
+      },
+    );
+    req.on('error', reject);
+    req.end('x');
+  });
 }
 
 function jsonHeaders(extra = {}) {
@@ -158,6 +178,35 @@ describe('public API', () => {
     const { body } = await uploadJob();
     const download = await api(`/api/jobs/${body.job.id}/download/srt`);
     assert.ok([404, 409].includes(download.status), `unexpected ${download.status}`);
+  });
+
+  it('answers a rejected upload with JSON instead of dropping the connection', async () => {
+    const tooBig = await rawRequest('/api/jobs', {
+      'Content-Type': 'multipart/form-data; boundary=x',
+      'Content-Length': '700000000',
+    });
+    assert.equal(tooBig.status, 413, tooBig.text);
+    assert.match(JSON.parse(tooBig.text).error, /upload too large/);
+
+    const form = new FormData();
+    form.append('video', new Blob([Buffer.alloc(4096, 1)], { type: 'text/plain' }), 'clip.txt');
+    const badExt = await api('/api/jobs', { method: 'POST', body: form });
+    assert.equal(badExt.status, 400, JSON.stringify(badExt.body));
+    assert.match(badExt.body.error, /unsupported file extension/);
+  });
+
+  it('streams a multi-megabyte upload to disk and queues it', async () => {
+    const file = fakeVideo('large.mp4');
+    fs.writeFileSync(file, Buffer.alloc(6 * 1024 * 1024, 3));
+    const form = new FormData();
+    form.append('video', new Blob([fs.readFileSync(file)], { type: 'video/mp4' }), 'large.mp4');
+    const response = await api('/api/jobs', { method: 'POST', body: form });
+    fs.rmSync(file, { force: true });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+    assert.equal(response.body.job.status, 'queued');
+    const { rows } = await query('SELECT input_path FROM jobs WHERE id = $1', [response.body.job.id]);
+    assert.ok(fs.existsSync(rows[0].input_path), 'upload was not written to storage');
+    assert.ok(fs.statSync(rows[0].input_path).size >= 6 * 1024 * 1024);
   });
 
   it('lets the uploader cancel a queued job', async () => {

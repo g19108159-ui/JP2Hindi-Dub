@@ -18,8 +18,13 @@ Repository knowledge for JP2Hindi Dub (Japanese → Hindi AI dubbing).
 # engine unit + integration tests
 /workspace/.venv/bin/python -m pytest tests/ -q
 
-# backend API/queue/scheduler tests (needs the test DB from .env)
+# backend API/queue/scheduler tests (needs the jp2h_test database)
+sudo -u postgres createdb -O jp2h jp2h_test   # once per reset sandbox
 cd backend && npm test
+
+# keep postgres + backend + worker alive (auto-restart, survives session resume)
+scripts/jp2h-dev.sh start|stop|status|restart
+scripts/jp2h-dev.sh logs 40 backend
 
 # full dub through a real worker: upload → MP4 + SRT → Whisper check
 tests/e2e_dub.sh [path/to/japanese.mp4]
@@ -62,6 +67,18 @@ sudo docker compose -f deploy/docker-compose.yml up -d --build
   timeline places units, not Whisper fragments. Checkpoints store `translate.groups`, so
   old checkpoints without it must be discarded.
 
+- Uploads are the fragile part of the SPA/API pair. `receiveUpload()` in
+  `backend/src/routes/public.js` wraps multer so a rejected body still gets JSON back
+  (drain with `req.resume()` first, otherwise the socket resets and the browser only
+  sees "network error during upload"), logs every attempt as `[upload] …` in the backend
+  log, and rejects oversized `Content-Length` before reading the body. The SPA retries a
+  dropped upload three times (`frontend/src/api.js`) and shows the real HTTP status.
+- `server.requestTimeout` (30 min), `headersTimeout` and `keepAliveTimeout` (75 s, above
+  the proxy's 60 s) are set in `backend/src/index.js`. A keep-alive shorter than the
+  proxy's leaves pooled browser connections that die on the next POST.
+- Reverse proxies must allow the whole upload: nginx needs `client_max_body_size 600m`
+  and `proxy_request_buffering off` on `/api/jobs`.
+
 ## Restoring a reset sandbox
 
 The dev container sometimes comes back without system packages (no PostgreSQL, no
@@ -73,5 +90,11 @@ sudo apt-get update -qq && sudo apt-get install -y postgresql postgresql-contrib
 sudo pg_ctlcluster 17 main start
 sudo -u postgres psql -c "CREATE ROLE jp2h LOGIN PASSWORD 'jp2h_dev_pw';"
 sudo -u postgres createdb -O jp2h jp2h
-cd backend && npm run migrate && (nohup npm start > /tmp/backend.log 2>&1 &)
+cd backend && npm run migrate
+scripts/jp2h-dev.sh start          # backend + worker, auto-restarting
+scripts/jp2h-dev.sh status
 ```
+
+`scripts/jp2h-dev.sh` picks the venv from `./.venv` or `../.venv`, exports the worker's
+`BACKEND_URL`/`JP2H_PORT`/model dir and restarts any child that exits, so a resumed
+session only needs `scripts/jp2h-dev.sh start`.

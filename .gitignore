@@ -21,3 +21,6 @@ coverage/
 
 # model caches created by ad-hoc runs
 whisper/
+
+# local dev supervisor state
+var/

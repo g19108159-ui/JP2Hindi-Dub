@@ -32,6 +32,67 @@ const upload = multer({
   limits: { fileSize: config.maxUploadBytes, files: 3 },
 });
 
+const uploadFields = upload.fields([
+  { name: 'video', maxCount: 1 },
+  { name: 'bgm', maxCount: 1 },
+  { name: 'voice_reference', maxCount: 1 },
+]);
+
+function mb(bytes) {
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+/**
+ * Multer wrapper that always answers with JSON.
+ *
+ * When a body is rejected mid-stream (too large, wrong field) multer stops
+ * reading and the socket can be reset, which the browser reports as a network
+ * error with no status. Draining the request first lets the 4xx response reach
+ * the client, and every upload is logged so a user report can be traced.
+ */
+function receiveUpload(req, res, next) {
+  const started = Date.now();
+  const declared = Number.parseInt(req.headers['content-length'] ?? '', 10) || 0;
+  const ceiling = config.maxUploadBytes + config.maxBgmBytes + 8 * 1048576;
+  if (declared > ceiling) {
+    console.warn(`[upload] rejected content-length ${mb(declared)} > ${mb(ceiling)}`);
+    res.set('Connection', 'close');
+    return res.status(413).json({ error: `upload too large: ${mb(declared)}, limit ${mb(ceiling)}` });
+  }
+  req.uploadStartedAt = started;
+  let logged = false;
+  const trace = (outcome) => {
+    if (logged) return;
+    logged = true;
+    const elapsed = Date.now() - started;
+    const line = `[upload] ${outcome} in ${elapsed}ms (${req.ip || 'unknown'}, ${mb(declared)})`;
+    if (outcome.startsWith('http 2')) console.log(line);
+    else console.warn(line);
+  };
+  res.on('finish', () => trace(`http ${res.statusCode}`));
+  req.on('aborted', () => trace('aborted by client'));
+  res.on('close', () => {
+    if (!res.writableFinished) trace('connection closed before response');
+  });
+
+  uploadFields(req, res, (error) => {
+    if (!error) return next();
+    const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+    const status = tooLarge ? 413 : String(error.code || '').startsWith('LIMIT_') ? 400 : 500;
+    const message = tooLarge
+      ? `file too large: limit is ${Math.round(config.maxUploadBytes / 1048576)} MB`
+      : status === 400
+        ? `bad upload: ${error.message}`
+        : 'upload failed';
+    console.warn(`[upload] rejected (${error.code || 'error'}): ${error.message}`);
+    if (res.headersSent) return res.end();
+    res.set('Connection', 'close');
+    // consume the rest of the body so the response is actually delivered
+    req.resume();
+    return res.status(status).json({ error: message });
+  });
+}
+
 function validateUpload(file, allowedExt, allowedMime) {
   const ext = path.extname(file.originalname || '').toLowerCase();
   if (!allowedExt.has(ext)) return `unsupported file extension ${ext || '(none)'}`;
@@ -71,16 +132,15 @@ publicRouter.get('/jobs', async (req, res, next) => {
   }
 });
 
-publicRouter.post('/jobs', limiter, upload.fields([
-  { name: 'video', maxCount: 1 },
-  { name: 'bgm', maxCount: 1 },
-  { name: 'voice_reference', maxCount: 1 },
-]), async (req, res, next) => {
+publicRouter.post('/jobs', limiter, receiveUpload, async (req, res, next) => {
   const tempFiles = [];
   try {
     const video = req.files?.video?.[0];
     if (!video) return res.status(400).json({ error: 'a video file is required' });
     tempFiles.push(video.path);
+    console.log(
+      `[upload] received ${video.originalname} (${mb(video.size)}) in ${Date.now() - (req.uploadStartedAt || Date.now())}ms from ${req.ip}`,
+    );
     const videoError = validateUpload(video, config.allowedVideoExt, config.allowedVideoMime);
     if (videoError) return res.status(400).json({ error: videoError });
 

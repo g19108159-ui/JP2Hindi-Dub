@@ -118,13 +118,16 @@ export default function App() {
         voiceReference,
         consent,
         onProgress: (fraction) => setUploadProgress(fraction),
+        onAttempt: (attempt, total) => {
+          setLog(attempt === 1 ? '' : t.uploadRetry.replace('{n}', attempt).replace('{total}', total));
+        },
       });
       setJob(created);
       setPhase('processing');
       trackJob(created.id);
     } catch (uploadError) {
       setPhase('error');
-      setError(uploadError.message);
+      setError(`${t.uploadFailed}: ${uploadError.message}`);
     }
   }, [video, bgm, voiceReference, consent, trackJob, t]);
 
@@ -185,7 +188,16 @@ export default function App() {
         </div>
       </section>
 
-      {error ? <div className="alert error">{error}</div> : null}
+      {error ? (
+        <div className="alert error">
+          <span>{error}</span>
+          {video && !busy ? (
+            <button type="button" className="link-button retry" onClick={startDubbing}>
+              {t.retry}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {workersOnline === 0 && phase !== 'done' ? <div className="alert warn">{t.workersOffline}</div> : null}
 
       {phase === 'done' && job ? <ResultPanel t={t} job={job} onReset={reset} /> : null}

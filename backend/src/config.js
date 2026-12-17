@@ -54,6 +54,12 @@ export const config = {
   leaseSeconds: int(process.env.LEASE_SECONDS, 120),
   workerOfflineSeconds: int(process.env.WORKER_OFFLINE_SECONDS, 45),
   schedulerIntervalMs: int(process.env.SCHEDULER_INTERVAL_MS, 3000),
+  // Large uploads on slow mobile links need minutes, not Node's default 300 s.
+  requestTimeoutMs: int(process.env.REQUEST_TIMEOUT_MS, 30 * 60 * 1000),
+  headersTimeoutMs: int(process.env.HEADERS_TIMEOUT_MS, 65 * 1000),
+  // Must stay above the reverse proxy keep-alive so the proxy closes idle
+  // connections first; otherwise a pooled connection dies under the browser.
+  keepAliveTimeoutMs: int(process.env.KEEP_ALIVE_TIMEOUT_MS, 75 * 1000),
   healthProbeIntervalMs: int(process.env.HEALTH_PROBE_INTERVAL_MS, 20000),
   jobMaxAttempts: int(process.env.JOB_MAX_ATTEMPTS, 5),
   publicBaseUrl: process.env.PUBLIC_BASE_URL || '',

@@ -51,17 +51,45 @@ cd backend && npm install && cd ..
 cp .env.example .env        # then edit tokens
 cd backend && npm run migrate && cd ..
 
-# 4. Run the three pieces
-cd backend  && npm start                       # API + SPA on :8080
-cd ai-engine && python -m jp2h.cli serve        # GPU worker, pulls jobs from :8080
-cd frontend && npm install && npm run dev      # optional dev UI on :5173
+# 4. Run the pieces
+scripts/jp2h-dev.sh start                      # postgres + API/SPA + worker, auto-restarting
+scripts/jp2h-dev.sh status
+# or run them by hand:
+#   cd backend  && npm start                   # API + SPA on :8080
+#   cd ai-engine && python -m jp2h.cli serve   # worker, pulls jobs from :8080
+#   cd frontend && npm install && npm run dev  # optional dev UI on :5173
 ```
+
+`scripts/jp2h-dev.sh` keeps every process alive (a crashed or restarted backend comes back
+in a few seconds) and writes `var/log/{backend,worker,supervisor}.log`.
 
 Open <http://127.0.0.1:8080>, drop a Japanese video, press **DUB TO HINDI**.
 
 Models are downloaded once into `JP2H_MODEL_DIR` (default `./models`) and cached:
 Whisper `small`/`large-v3`, `facebook/nllb-200-distilled-600M`, three Hindi Piper voices
 and the ECAPA speaker-embedding model.
+
+## Uploads
+
+Videos stream straight to disk (multer), 512 MB per job (`MAX_UPLOAD_BYTES`). The SPA
+retries a dropped upload up to three times and reports the real HTTP status, and every
+attempt is logged as `[upload] …` in the backend log:
+
+```bash
+scripts/jp2h-dev.sh logs 40 backend | grep upload
+```
+
+If uploads fail with a network error, check in this order:
+
+1. `var/log/backend.log` — did the request arrive (`[upload] http 201`, `aborted by client`,
+   `rejected …`)?
+2. The reverse proxy body limit. nginx needs `client_max_body_size 600m`,
+   `client_body_timeout 900s` and `proxy_request_buffering off` on `/api/jobs`
+   (`deploy/nginx.conf` has all three). A proxy that closes the connection instead of
+   answering 413 looks exactly like a network error in the browser.
+3. `curl -sS -o /dev/null -w '%{http_code}\n' -F video=@clip.mp4 http://127.0.0.1:8080/api/jobs`
+   — if curl works and the browser does not, the browser is on a stale connection or a
+   different origin; reload once.
 
 ## GPU workers
 
